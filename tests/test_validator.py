@@ -20,8 +20,7 @@ from av_msk_validator import ValidationResult, validate
 def test_validation_success(make_feed, make_images) -> None:
     """Валидный фид + все картинки на месте → ok=True, без ошибок."""
     feed = make_feed(
-        '<root><item><image>a.jpg</image></item>'
-        '<item><image>b.png</image></item></root>'
+        "<root><item><image>a.jpg</image></item><item><image>b.png</image></item></root>"
     )
     images = make_images(["a.jpg", "b.png"])
 
@@ -101,3 +100,43 @@ def test_validation_images_dir_missing(make_feed) -> None:
 
     assert result.ok is False
     assert any("не найдена" in e for e in result.errors)
+
+
+def test_normalize_path_raw_url() -> None:
+    """Обычная ссылка: имя файла в пути."""
+    from av_msk_validator.validator import _normalize_path
+
+    u = "https://raw.githubusercontent.com/N/AV_MSK-data/main/public_images/a_0_abc.jpg"
+    assert _normalize_path(u) == "a_0_abc.jpg"
+
+
+def test_normalize_path_yandex_signed() -> None:
+    """
+    Подписанная ссылка Яндекс Диска: имя в query, а не в пути.
+
+    Замерено 2026-12-08: split("?")[0] оставлял подпись вместо имени,
+    _is_image_reference при этом возвращал True (расширение есть в
+    filename=), и валидатор браковал фото как отсутствующие на диске.
+    """
+    from av_msk_validator.validator import _normalize_path
+
+    u = (
+        "https://downloader.disk.yandex.ru/disk/HASH/TS/SIG"
+        "?uid=845766055&filename=a_0_abc.jpg&disposition=attachment&hash="
+    )
+    assert _normalize_path(u) == "a_0_abc.jpg"
+
+
+def test_normalize_path_decodes_percent() -> None:
+    """Имя в query бывает URL-кодированным."""
+    from av_msk_validator.validator import _normalize_path
+
+    u = "https://downloader.disk.yandex.ru/disk/H/T/S?filename=a%20b.jpg&x=1"
+    assert _normalize_path(u) == "a b.jpg"
+
+
+def test_normalize_path_plain_reference() -> None:
+    """Локальная ссылка IMAGES_DIR/ продолжает работать."""
+    from av_msk_validator.validator import _normalize_path
+
+    assert _normalize_path("IMAGES_DIR/a.jpg") == "a.jpg"

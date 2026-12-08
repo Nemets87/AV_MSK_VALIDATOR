@@ -7,10 +7,12 @@ r"""
 
 from __future__ import annotations
 
+import re
 import xml.etree.ElementTree as ET
 from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
+from urllib.parse import unquote
 
 IMAGE_EXTENSIONS: frozenset[str] = frozenset(
     {".jpg", ".jpeg", ".png", ".webp", ".gif", ".svg", ".bmp"}
@@ -33,7 +35,19 @@ def _is_image_reference(value: str) -> bool:
 
 
 def _normalize_path(value: str) -> str:
-    return Path(value.strip().split("?")[0]).name
+    """
+    Имя файла из ссылки.
+
+    Подписанные ссылки Яндекс Диска несут имя в query, а не в пути:
+        .../disk/<hash>/<ts>/<sig>?...&filename=a.jpg&...
+    Отрезание query давало подпись вместо имени, и валидатор браковал все
+    фото. Замерено 2026-12-08 на живом фиде.
+    """
+    value = value.strip()
+    match = re.search(r"[?&]filename=([^&]+)", value)
+    if match:
+        return unquote(match.group(1))
+    return Path(value.split("?")[0]).name
 
 
 def _collect_image_references(root: ET.Element) -> set[str]:
@@ -86,9 +100,7 @@ def validate(feed_path: Path, images_dir: Path) -> ValidationResult:
         return result
 
     disk_files = {
-        f.name
-        for f in images_dir.iterdir()
-        if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS
+        f.name for f in images_dir.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS
     }
     result.stats["image_files_on_disk"] = len(disk_files)
 
@@ -98,18 +110,14 @@ def validate(feed_path: Path, images_dir: Path) -> ValidationResult:
 
     if missing_on_disk:
         result.ok = False
-        result.errors.append(
-            f"В XML упомянуты, но отсутствуют на диске: {len(missing_on_disk)}"
-        )
+        result.errors.append(f"В XML упомянуты, но отсутствуют на диске: {len(missing_on_disk)}")
         for name in sorted(missing_on_disk)[:10]:
             result.errors.append(f"  - {name}")
         if len(missing_on_disk) > 10:
             result.errors.append(f"  ... и ещё {len(missing_on_disk) - 10}")
 
     if unused_on_disk:
-        result.warnings.append(
-            f"На диске есть, но не упомянуты в XML: {len(unused_on_disk)}"
-        )
+        result.warnings.append(f"На диске есть, но не упомянуты в XML: {len(unused_on_disk)}")
         for name in sorted(unused_on_disk)[:5]:
             result.warnings.append(f"  - {name}")
 
