@@ -61,8 +61,20 @@ def _collect_image_references(root: ET.Element) -> set[str]:
     return refs
 
 
-def validate(feed_path: Path, images_dir: Path) -> ValidationResult:
-    """Проверяет фид и папку с изображениями. Возвращает ValidationResult."""
+def validate(
+    feed_path: Path,
+    images_dir: Path | None = None,
+    *,
+    image_names: set[str] | None = None,
+) -> ValidationResult:
+    """
+    Проверяет фид и известные имена изображений.
+
+    Источник имён — папка (images_dir) ИЛИ манифест хранилища (image_names).
+    Логика сверки одна и та же: множества имён. Когда фото живут в S3,
+    тащить 2.2 ГБ на диск ради сравнения имён незачем — замер 2026-12-15:
+    клон data-репо 59–136 с.
+    """
     result = ValidationResult()
 
     # 1. Фид существует и не пустой
@@ -93,32 +105,44 @@ def validate(feed_path: Path, images_dir: Path) -> ValidationResult:
     xml_refs = _collect_image_references(root)
     result.stats["image_refs_in_xml"] = len(xml_refs)
 
-    # 5. Файлы изображений на диске
-    if not images_dir.exists():
+    # 5. Известные имена: папка ИЛИ манифест хранилища
+    from_manifest = image_names is not None
+    if from_manifest:
+        known = set(image_names)
+    else:
+        if images_dir is None:
+            result.ok = False
+            result.errors.append("Не указан источник изображений: ни папка, ни манифест")
+            return result
+        if not images_dir.exists():
+            result.ok = False
+            result.errors.append(f"Папка с изображениями не найдена: {images_dir}")
+            return result
+        known = {
+            f.name
+            for f in images_dir.iterdir()
+            if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS
+        }
+    # ключ stats сохранён для обратной совместимости с CLI и тестами
+    result.stats["image_files_on_disk"] = len(known)
+
+    # 6. Сравнение множеств — не зависит от источника имён
+    where = "в хранилище" if from_manifest else "на диске"
+    place = "В хранилище" if from_manifest else "На диске"
+    missing = xml_refs - known
+    unused = known - xml_refs
+
+    if missing:
         result.ok = False
-        result.errors.append(f"Папка с изображениями не найдена: {images_dir}")
-        return result
-
-    disk_files = {
-        f.name for f in images_dir.iterdir() if f.is_file() and f.suffix.lower() in IMAGE_EXTENSIONS
-    }
-    result.stats["image_files_on_disk"] = len(disk_files)
-
-    # 6. Сравнение множеств
-    missing_on_disk = xml_refs - disk_files
-    unused_on_disk = disk_files - xml_refs
-
-    if missing_on_disk:
-        result.ok = False
-        result.errors.append(f"В XML упомянуты, но отсутствуют на диске: {len(missing_on_disk)}")
-        for name in sorted(missing_on_disk)[:10]:
+        result.errors.append(f"В XML упомянуты, но отсутствуют {where}: {len(missing)}")
+        for name in sorted(missing)[:10]:
             result.errors.append(f"  - {name}")
-        if len(missing_on_disk) > 10:
-            result.errors.append(f"  ... и ещё {len(missing_on_disk) - 10}")
+        if len(missing) > 10:
+            result.errors.append(f"  ... и ещё {len(missing) - 10}")
 
-    if unused_on_disk:
-        result.warnings.append(f"На диске есть, но не упомянуты в XML: {len(unused_on_disk)}")
-        for name in sorted(unused_on_disk)[:5]:
+    if unused:
+        result.warnings.append(f"{place} есть, но не упомянуты в XML: {len(unused)}")
+        for name in sorted(unused)[:5]:
             result.warnings.append(f"  - {name}")
 
     return result
