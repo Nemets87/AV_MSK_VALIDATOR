@@ -9,6 +9,7 @@ r"""
 from __future__ import annotations
 
 import argparse
+import json
 import sys
 from pathlib import Path
 
@@ -33,6 +34,12 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Путь к папке с изображениями (по умолчанию: public_images)",
     )
     parser.add_argument(
+        "--images-manifest",
+        type=Path,
+        default=None,
+        help="JSON-манифест хранилища: ключи — имена файлов. Побеждает --images",
+    )
+    parser.add_argument(
         "--strict",
         action="store_true",
         help="Считать «сиротские» картинки ошибкой (по умолчанию — только предупреждение)",
@@ -46,9 +53,24 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
 
     print(f"🔍 Валидация фида: {args.feed}")
-    print(f"🖼️  Папка изображений: {args.images}\n")
 
-    result = validate(args.feed, args.images)
+    # Манифест побеждает папку: когда фото живут в S3, диска может не быть.
+    if args.images_manifest is not None:
+        try:
+            raw = args.images_manifest.read_text(encoding="utf-8")
+        except OSError:
+            print(f"❌ Манифест не найден или не читается: {args.images_manifest}")
+            return 1
+        try:
+            names = set(json.loads(raw).keys())
+        except (json.JSONDecodeError, AttributeError) as exc:
+            print(f"❌ Манифест не читается как JSON-объект: {exc}")
+            return 1
+        print(f"🖼️  Манифест изображений: {args.images_manifest} ({len(names)} записей)\n")
+        result = validate(args.feed, image_names=names)
+    else:
+        print(f"🖼️  Папка изображений: {args.images}\n")
+        result = validate(args.feed, args.images)
 
     # Статистика
     stats = result.stats
@@ -61,7 +83,12 @@ def main(argv: list[str] | None = None) -> int:
     if "image_refs_in_xml" in stats:
         print(f"\n🖼️  Упоминаний изображений в XML: {stats['image_refs_in_xml']}")
     if "image_files_on_disk" in stats:
-        print(f"🖼️  Файлов изображений на диске: {stats['image_files_on_disk']}")
+        label = (
+            "Изображений в хранилище"
+            if args.images_manifest is not None
+            else "Файлов изображений на диске"
+        )
+        print(f"🖼️  {label}: {stats['image_files_on_disk']}")
 
     # Ошибки
     if result.errors:
